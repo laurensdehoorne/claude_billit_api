@@ -24,6 +24,14 @@ Environment (sandbox/production) is set by `environment` in `~/.config/billit/co
   - Existing files are never overwritten (a ` (1)` suffix is added) unless `overwrite: true`.
   - `show_content: true` also returns the text of XML files, e.g. to read the UBL of a purchase invoice.
   - Tell the user the full `saved_to` paths. For many invoices, call it once per order.
+
+## Export workflow (what is already processed?)
+
+Billit has an export flag per document (`IsSent`, not shown in My Billit) to track what was already exported to an accounting/target system:
+1. `billit_list_orders` with `exported: false` (typically `direction: "Cost"`, `order_type: "Invoice"`, optionally `modified_since`) lists what still needs processing.
+2. Download / process them (e.g. `billit_download_file` with `order_id`).
+3. Only after the user confirms they are processed, call `billit_mark_exported` with those OrderIDs (write action). They then drop out of the `exported: false` list. `exported: false` undoes it.
+For sales invoices `IsSent` may also reflect that Billit sent the invoice, so use this workflow mainly for purchase invoices and check with the user for sales.
 - `billit_peppol_check` with a VAT number before sending via Peppol. Only send via Peppol when `Registered` is true **and** `DocumentTypes` contains `BISv3Invoice` (or `BISv3CreditNote` for credit notes). Otherwise suggest `SMTP` (e-mail).
 - `billit_raw_request` covers the rest of the API (reports, Peppol inbox, webhooks, documents…). Swagger: https://api.billit.be/swagger/ui/index
 

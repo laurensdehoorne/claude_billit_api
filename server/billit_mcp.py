@@ -303,6 +303,10 @@ def t_list_orders(a):
         extra.append(f"OrderType eq '{a['order_type']}'")
     if a.get("unpaid_only"):
         extra.append("Paid eq false")
+    if a.get("exported") is not None:
+        extra.append(f"IsSent eq {'true' if a['exported'] else 'false'}")
+    if a.get("modified_since"):
+        extra.append(f"LastModified ge DateTime'{a['modified_since']}'")
     if a.get("date_from"):
         extra.append(f"OrderDate ge DateTime'{a['date_from']}'")
     if a.get("date_to"):
@@ -501,6 +505,24 @@ def t_update_order(a):
     if isinstance(changes, str):
         changes = json.loads(changes)
     return billit_request("PATCH", f"/v1/orders/{int(a['order_id'])}", body=changes, party_id=a.get("party_id"))
+
+
+def t_mark_exported(a):
+    ids = a["order_ids"]
+    if isinstance(ids, (int, str)):
+        ids = [ids]
+    value = bool(a.get("exported", True))
+    done, errors = [], []
+    for i in ids:
+        try:
+            billit_request("PATCH", f"/v1/orders/{int(i)}", body={"IsSent": value}, party_id=a.get("party_id"))
+            done.append(int(i))
+        except BillitError as e:
+            errors.append({"OrderID": i, "error": str(e)})
+    out = {"IsSent": value, "updated": done}
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 def t_delete_order(a):
@@ -775,6 +797,9 @@ TOOLS = [
              "unpaid_only": {"type": "boolean"},
              "date_from": {"type": "string", "description": "YYYY-MM-DD (OrderDate >=)"},
              "date_to": {"type": "string", "description": "YYYY-MM-DD (OrderDate <=)"},
+             "exported": {"type": "boolean",
+                          "description": "Filter on the export flag (IsSent): false = not yet processed/exported"},
+             "modified_since": {"type": "string", "description": "YYYY-MM-DD (LastModified >=)"},
              "compact": {"type": "boolean", "description": "Default true; false returns the raw list items"},
              **ODATA_ARGS,
          }, [], t_list_orders),
@@ -854,6 +879,13 @@ TOOLS = [
          {"order": {"type": "object"}, "idempotency_key": {"type": "string"}}, ["order"], t_create_order, write=True),
     tool("billit_update_order", "Patch fields of an existing order (e.g. {\"Paid\": true, \"PaidDate\": \"2026-11-09\"}).",
          {"order_id": {"type": "integer"}, "changes": {"type": "object"}}, ["order_id", "changes"], t_update_order, write=True),
+    tool("billit_mark_exported",
+         "Set the export status (IsSent) of orders, so they drop out of billit_list_orders(exported=false). "
+         "Use after the user has processed/downloaded/booked documents. Not visible in My Billit. "
+         "exported=false puts them back in the to-process list.",
+         {"order_ids": {"type": "array", "items": {"type": "integer"}},
+          "exported": {"type": "boolean", "description": "Default true"}},
+         ["order_ids"], t_mark_exported, write=True),
     tool("billit_delete_order", "Delete an order (only possible for documents that are not sent/booked).",
          {"order_id": {"type": "integer"}}, ["order_id"], t_delete_order, write=True),
     tool("billit_send_orders",

@@ -6,7 +6,7 @@ CODA-rekeninguittreksels uitlezen en importeren, betalingen aan openstaande fact
 en checken of een bedrijf Peppol-facturen kan ontvangen.
 
 Bevat:
-- **MCP-server** `billit` (Python 3, geen extra packages) met 20 tools — zie `server/billit_mcp.py` en `server/coda.py`
+- **MCP-server** `billit` (Python 3, geen extra packages) met 21 tools — zie `server/billit_mcp.py` en `server/coda.py`
 - **Skill** `billit` — hoe Claude de tools veilig gebruikt (altijd bevestiging vóór aanmaken/versturen)
 - **Commands** `/billit:openstaand`, `/billit:factuur` en `/billit:coda`
 
@@ -72,7 +72,7 @@ export BILLIT_CONFIG="/ander/pad.json" # optioneel: ander configbestand
 
 | Lezen | Schrijven (vraagt bevestiging) |
 |---|---|
-| `billit_account_info`, `billit_list_orders`, `billit_get_order`, `billit_list_parties`, `billit_get_party`, `billit_list_products`, `billit_peppol_check`, `billit_company_search`, `billit_download_file`, `billit_raw_request` (GET) | `billit_create_order`, `billit_update_order`, `billit_delete_order`, `billit_send_orders`, `billit_add_payment`, `billit_upsert_party` |
+| `billit_account_info`, `billit_list_orders`, `billit_get_order`, `billit_list_parties`, `billit_get_party`, `billit_list_products`, `billit_peppol_check`, `billit_company_search`, `billit_download_file`, `billit_raw_request` (GET) | `billit_create_order`, `billit_update_order`, `billit_delete_order`, `billit_send_orders`, `billit_add_payment`, `billit_upsert_party`, `billit_mark_exported` |
 | **Bank / CODA:** `billit_read_coda` (lokaal, uploadt niets), `billit_list_transactions`, `billit_match_payments` (stelt alleen voor) | `billit_import_coda` |
 
 ## Voorbeelden
@@ -83,6 +83,7 @@ export BILLIT_CONFIG="/ander/pad.json" # optioneel: ander configbestand
 - "Markeer factuur 2026-0031 als betaald op 5 november."
 - "Lees ~/Downloads/KBC_oktober.cod en toon wat er binnenkwam."
 - "Download de PDF en alle bijlagen van aankoopfactuur 2026/045."
+- "Download alle nog niet verwerkte aankoopfacturen en markeer ze daarna als geëxporteerd."
 - "Welke openstaande facturen zijn betaald volgens de uittreksels in ~/Documents/CODA? Boek ze als betaald."
 
 ## CODA
