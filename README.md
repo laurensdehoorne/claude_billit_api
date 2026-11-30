@@ -44,6 +44,7 @@ chmod 600 ~/.config/billit/config.json
 | **environment** | `sandbox` (standaard) of `production`. Sandbox en productie hebben elk een eigen sleutel. Hoofdletters en spaties maken niet uit; `productie`, `prod` en `live` betekenen ook productie, `test` betekent sandbox. Bij een andere waarde geven de tools een foutmelding in plaats van stilletjes de sandbox te gebruiken. |
 | **company** (optioneel) | Je **btw-nummer** (bv. `BE0123456789`, puntjes mogen), de **bedrijfsnaam**, of de PartyID. Leeg laten als je maar één bedrijf hebt. |
 | **read_only** (optioneel) | `true` om alle tools die iets wijzigen te verbergen. |
+| **download_dir** (optioneel) | Map voor gedownloade bestanden (factuur-PDF's, UBL/XML, bijlagen). Standaard `~/Downloads/Billit`. |
 
 Een PartyID opzoeken is dus niet nodig: de plugin vraagt met je sleutel zelf op tot welke bedrijven je toegang hebt.
 Werk je voor meerdere bedrijven, zeg dan gewoon tegen Claude voor welk bedrijf (naam of btw-nummer).
@@ -62,6 +63,7 @@ export BILLIT_API_KEY="..."
 export BILLIT_COMPANY="BE0123456789"   # optioneel: btw-nummer, naam of PartyID
 export BILLIT_ENV="sandbox"            # of "production"
 export BILLIT_READ_ONLY="true"         # optioneel: enkel lezen, geen schrijf-tools
+export BILLIT_DOWNLOAD_DIR="~/Facturen" # optioneel: map voor downloads
 export BILLIT_CONFIG="/ander/pad.json" # optioneel: ander configbestand
 ```
 </details>
@@ -80,6 +82,7 @@ export BILLIT_CONFIG="/ander/pad.json" # optioneel: ander configbestand
 - "Maak een factuur voor Acme NV: 8 uur consultancy aan €95, 21% btw, en stuur ze via Peppol."
 - "Markeer factuur 2026-0031 als betaald op 5 november."
 - "Lees ~/Downloads/KBC_oktober.cod en toon wat er binnenkwam."
+- "Download de PDF en alle bijlagen van aankoopfactuur 2026/045."
 - "Welke openstaande facturen zijn betaald volgens de uittreksels in ~/Documents/CODA? Boek ze als betaald."
 
 ## CODA

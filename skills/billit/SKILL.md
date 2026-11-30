@@ -17,7 +17,13 @@ Environment (sandbox/production) is set by `environment` in `~/.config/billit/co
   - `unpaid_only`, `date_from`, `date_to` (YYYY-MM-DD), `search` (free text)
   - Raw OData in `filter` for the rest, e.g. `CounterParty/VATNumber eq 'BE0563846944'`, `TotalIncl gt 1000`, `LastModified ge DateTime'2026-01-01'`.
   - Page size is 120. If the result has `NextPageLink`, call again with `skip` to get everything before you total amounts.
-- `billit_get_order` for lines, VAT breakdown, delivery status (Peppol/e-mail), and file IDs (PDF/UBL). Download with `billit_download_file`.
+- `billit_get_order` for lines, VAT breakdown, delivery status (Peppol/e-mail), and file IDs (`OrderPDF.FileID`, `Attachments[].FileID`).
+- `billit_download_file` saves files to disk (default `~/Downloads/Billit`, or `download_dir` in the config):
+  - `order_id` downloads the invoice PDF plus all attachments (UBL/XML, supplier PDFs, Excel…) into a folder named after the document; `only: "pdf"` or `"attachments"` narrows it.
+  - `file_id` downloads one file; `save_to` takes a folder or a file path.
+  - Existing files are never overwritten (a ` (1)` suffix is added) unless `overwrite: true`.
+  - `show_content: true` also returns the text of XML files, e.g. to read the UBL of a purchase invoice.
+  - Tell the user the full `saved_to` paths. For many invoices, call it once per order.
 - `billit_peppol_check` with a VAT number before sending via Peppol. Only send via Peppol when `Registered` is true **and** `DocumentTypes` contains `BISv3Invoice` (or `BISv3CreditNote` for credit notes). Otherwise suggest `SMTP` (e-mail).
 - `billit_raw_request` covers the rest of the API (reports, Peppol inbox, webhooks, documents…). Swagger: https://api.billit.be/swagger/ui/index
 
