@@ -4,7 +4,7 @@
 Configuration: a JSON file, by default ~/.config/billit/config.json (override the path with
 BILLIT_CONFIG), for example
   {"api_key": "...", "environment": "production", "company": "BE0123456789"}
-Keys: api_key (required for most tools), environment, company, read_only.
+Keys: api_key (required for most tools), environment, company, read_only, download_dir.
 Environment variables win over the file:
   BILLIT_API_KEY    API key from My Billit
   BILLIT_COMPANY    optional: VAT number, company name or PartyID of the company to act for.
@@ -14,6 +14,7 @@ Environment variables win over the file:
                     case-insensitive. Any other value makes the API tools return an error.
   BILLIT_BASE_URL   optional: override the API base URL
   BILLIT_READ_ONLY  "true" to hide every tool that changes data
+  BILLIT_DOWNLOAD_DIR  optional: folder for billit_download_file (default ~/Downloads/Billit)
 BILLIT_CFG_* variables (older plugin versions) are still honoured and win over BILLIT_*.
 The plugin itself passes no settings: Claude's desktop app (Cowork) refuses to start plugin
 servers that use plugin user settings, so the server reads its own config file instead.
@@ -33,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import coda  # noqa: E402  (local module, next to this file)
 
 SERVER_NAME = "billit"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 
 def _home():
     try:
@@ -57,7 +58,7 @@ if os.path.exists(CONFIG_PATH):
         CONFIG_ERROR = f"Could not read the Billit config file {CONFIG_PATH}: {e}"
 
 FILE_KEYS = {"API_KEY": "api_key", "ENV": "environment", "COMPANY": "company",
-             "PARTY_ID": "party_id", "READ_ONLY": "read_only"}
+             "PARTY_ID": "party_id", "READ_ONLY": "read_only", "DOWNLOAD_DIR": "download_dir"}
 
 
 def setting(name, default=""):
@@ -302,6 +303,10 @@ def t_list_orders(a):
         extra.append(f"OrderType eq '{a['order_type']}'")
     if a.get("unpaid_only"):
         extra.append("Paid eq false")
+    if a.get("exported") is not None:
+        extra.append(f"IsSent eq {'true' if a['exported'] else 'false'}")
+    if a.get("modified_since"):
+        extra.append(f"LastModified ge DateTime'{a['modified_since']}'")
     if a.get("date_from"):
         extra.append(f"OrderDate ge DateTime'{a['date_from']}'")
     if a.get("date_to"):
@@ -345,18 +350,144 @@ def t_company_search(a):
     return billit_request("GET", f"/v1/misc/companysearch/{kw}", party_id=a.get("party_id"))
 
 
+MIME_EXT = {
+    "application/pdf": ".pdf", "text/xml": ".xml", "application/xml": ".xml",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "image/png": ".png", "image/jpeg": ".jpg", "text/plain": ".txt", "text/csv": ".csv",
+    "application/json": ".json", "application/zip": ".zip",
+}
+TEXT_MIME = ("text/", "application/xml", "application/json")
+
+
+def default_download_dir():
+    configured = setting("DOWNLOAD_DIR")
+    if configured:
+        return os.path.expanduser(configured)
+    downloads = os.path.join(_home(), "Downloads")
+    return os.path.join(downloads if os.path.isdir(downloads) else _home(), "Billit")
+
+
+def safe_filename(name, fallback):
+    """Keep only the base name and drop characters that are invalid on Windows/macOS/Linux."""
+    name = os.path.basename(str(name or "").replace("\\", "/"))
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return name[:200] or fallback
+
+
+def unique_path(path):
+    if not os.path.exists(path):
+        return path
+    root, ext = os.path.splitext(path)
+    i = 1
+    while os.path.exists(f"{root} ({i}){ext}"):
+        i += 1
+    return f"{root} ({i}){ext}"
+
+
+def fetch_file(file_id, party_id=None):
+    """GET /v1/files/{FileID} -> {FileID, FileName, MimeType, FileContent (base64)}."""
+    fid = str(file_id).strip()
+    if not fid:
+        raise BillitError("Empty file_id")
+    res = billit_request("GET", f"/v1/files/{urllib.parse.quote(fid, safe='')}", party_id=party_id)
+    if not isinstance(res, dict) or not res.get("FileContent"):
+        keys = sorted(res) if isinstance(res, dict) else type(res).__name__
+        raise BillitError(f"Billit returned no FileContent for file {fid} (response fields: {keys})")
+    try:
+        data = base64.b64decode(res["FileContent"], validate=False)
+    except (ValueError, TypeError) as e:
+        raise BillitError(f"FileContent of file {fid} is not valid base64: {e}")
+    return res, data
+
+
+def write_file(data, directory, filename, overwrite=False):
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, filename)
+    if not overwrite:
+        path = unique_path(path)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return os.path.abspath(path)
+
+
+def order_files(order):
+    """FileID/FileName of an order's PDF and attachments (Attachments may be a list or one object)."""
+    files, seen = [], set()
+    pdf = order.get("OrderPDF") or {}
+    atts = order.get("Attachments") or []
+    if isinstance(atts, dict):
+        atts = [atts]
+    for kind, f in [("OrderPDF", pdf)] + [("Attachment", x) for x in atts]:
+        if isinstance(f, dict) and f.get("FileID") and f["FileID"] not in seen:
+            seen.add(f["FileID"])
+            files.append({"Kind": kind, "FileID": f["FileID"], "FileName": f.get("FileName")})
+    return files
+
+
+def describe_saved(res, data, path, show_content):
+    out = {"saved_to": path, "FileName": os.path.basename(path), "MimeType": res.get("MimeType"),
+           "Size": len(data)}
+    mime = (res.get("MimeType") or "").lower()
+    if show_content and mime.startswith(TEXT_MIME):
+        text = data.decode("utf-8-sig", "replace")
+        out["Content"] = text if len(text) <= 20_000 else text[:20_000] + "\n... [truncated]"
+    return out
+
+
 def t_download_file(a):
-    res = billit_request("GET", f"/v1/files/{a['file_id']}", party_id=a.get("party_id"))
-    content = res.get("FileContent") if isinstance(res, dict) else None
-    if not content:
-        return res
-    name = res.get("FileName") or f"{a['file_id']}.bin"
-    target = a.get("save_to") or os.path.join(os.getcwd(), name)
-    if os.path.isdir(target):
-        target = os.path.join(target, name)
-    with open(target, "wb") as fh:
-        fh.write(base64.b64decode(content))
-    return {"saved_to": os.path.abspath(target), "FileName": name, "MimeType": res.get("MimeType")}
+    file_id, order_id = a.get("file_id"), a.get("order_id")
+    if not file_id and not order_id:
+        raise BillitError("Give file_id (one file) or order_id (the invoice PDF and all attachments).")
+    overwrite = bool(a.get("overwrite"))
+    show = bool(a.get("show_content"))
+    pid = a.get("party_id")
+    save_to = os.path.expanduser(a["save_to"]) if a.get("save_to") else None
+
+    if file_id:
+        res, data = fetch_file(file_id, pid)
+        mime = (res.get("MimeType") or "").lower()
+        name = safe_filename(res.get("FileName"), f"{file_id}{MIME_EXT.get(mime, '.bin')}")
+        if save_to and not (os.path.isdir(save_to) or save_to.endswith(("/", os.sep))
+                            or not os.path.splitext(save_to)[1]):
+            directory, name = os.path.dirname(os.path.abspath(save_to)), os.path.basename(save_to)
+        else:
+            directory = save_to or default_download_dir()
+        return describe_saved(res, data, write_file(data, directory, name, overwrite), show)
+
+    order = billit_request("GET", f"/v1/orders/{int(order_id)}", party_id=pid)
+    files = order_files(order if isinstance(order, dict) else {})
+    if a.get("only") == "pdf":
+        files = [f for f in files if f["Kind"] == "OrderPDF"]
+    elif a.get("only") == "attachments":
+        files = [f for f in files if f["Kind"] == "Attachment"]
+    number = str(order.get("OrderNumber") or order_id).replace("/", "-").replace("\\", "-")
+    if not files:
+        return {"OrderID": order_id, "OrderNumber": number, "saved": [],
+                "message": "This document has no files (OrderPDF/Attachments) in Billit."}
+    directory = save_to or os.path.join(default_download_dir(),
+                                        safe_filename(f"{order.get('OrderType') or 'Order'} {number}", str(order_id)))
+    saved, errors = [], []
+    for f in files:
+        try:
+            res, data = fetch_file(f["FileID"], pid)
+            mime = (res.get("MimeType") or "").lower()
+            fallback = f"{f['FileID']}{MIME_EXT.get(mime, '.bin')}"
+            if f["Kind"] == "OrderPDF":  # Billit's generated names are long GUIDs; use the invoice number
+                name = safe_filename(f"{order.get('OrderType') or 'Order'} {number}.pdf", fallback) \
+                    if mime == "application/pdf" else safe_filename(res.get("FileName"), fallback)
+            else:
+                name = safe_filename(res.get("FileName") or f.get("FileName"), fallback)
+            item = describe_saved(res, data, write_file(data, directory, name, overwrite), show)
+            item["Kind"] = f["Kind"]
+            saved.append(item)
+        except (BillitError, OSError) as e:
+            errors.append({"FileID": f["FileID"], "FileName": f.get("FileName"), "error": str(e)})
+    out = {"OrderID": order_id, "OrderNumber": number, "folder": os.path.abspath(directory), "saved": saved}
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 def t_create_order(a):
@@ -374,6 +505,24 @@ def t_update_order(a):
     if isinstance(changes, str):
         changes = json.loads(changes)
     return billit_request("PATCH", f"/v1/orders/{int(a['order_id'])}", body=changes, party_id=a.get("party_id"))
+
+
+def t_mark_exported(a):
+    ids = a["order_ids"]
+    if isinstance(ids, (int, str)):
+        ids = [ids]
+    value = bool(a.get("exported", True))
+    done, errors = [], []
+    for i in ids:
+        try:
+            billit_request("PATCH", f"/v1/orders/{int(i)}", body={"IsSent": value}, party_id=a.get("party_id"))
+            done.append(int(i))
+        except BillitError as e:
+            errors.append({"OrderID": i, "error": str(e)})
+    out = {"IsSent": value, "updated": done}
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 def t_delete_order(a):
@@ -648,6 +797,9 @@ TOOLS = [
              "unpaid_only": {"type": "boolean"},
              "date_from": {"type": "string", "description": "YYYY-MM-DD (OrderDate >=)"},
              "date_to": {"type": "string", "description": "YYYY-MM-DD (OrderDate <=)"},
+             "exported": {"type": "boolean",
+                          "description": "Filter on the export flag (IsSent): false = not yet processed/exported"},
+             "modified_since": {"type": "string", "description": "YYYY-MM-DD (LastModified >=)"},
              "compact": {"type": "boolean", "description": "Default true; false returns the raw list items"},
              **ODATA_ARGS,
          }, [], t_list_orders),
@@ -666,10 +818,19 @@ TOOLS = [
     tool("billit_company_search", "Search companies (Belgian registry) by name or VAT number.",
          {"keywords": {"type": "string"}}, ["keywords"], t_company_search),
     tool("billit_download_file",
-         "Download a Billit file (invoice PDF, UBL, attachment) by FileID and save it to disk.",
-         {"file_id": {"type": "string"},
-          "save_to": {"type": "string", "description": "File or directory path; defaults to the current directory"}},
-         ["file_id"], t_download_file),
+         "Download Billit files to disk (GET /v1/files/{FileID}). Give file_id for one file, or order_id to "
+         "download an invoice's PDF plus all attachments (UBL/XML, supplier PDFs, Excel, ...) in one go. "
+         "FileIDs are in billit_get_order (OrderPDF.FileID, Attachments[].FileID). Default folder: "
+         "~/Downloads/Billit (or download_dir in the config). Existing files are not overwritten.",
+         {"file_id": {"type": "string", "description": "FileID (GUID) of one file"},
+          "order_id": {"type": "integer", "description": "OrderID: download all files of this invoice/document"},
+          "only": {"type": "string", "enum": ["all", "pdf", "attachments"],
+                   "description": "With order_id: which files (default all)"},
+          "save_to": {"type": "string", "description": "Folder (or, with file_id, a file path) to save to"},
+          "overwrite": {"type": "boolean", "description": "Overwrite existing files instead of adding ' (1)'"},
+          "show_content": {"type": "boolean",
+                           "description": "Also return the text of XML/text files (e.g. to read the UBL)"}},
+         [], t_download_file),
     tool("billit_raw_request",
          "Call any Billit API endpoint directly (see https://api.billit.be/swagger/ui/index). "
          "Use for things the other tools don't cover, e.g. GET /v1/reports or GET /v1/peppol/inbox.",
@@ -718,6 +879,13 @@ TOOLS = [
          {"order": {"type": "object"}, "idempotency_key": {"type": "string"}}, ["order"], t_create_order, write=True),
     tool("billit_update_order", "Patch fields of an existing order (e.g. {\"Paid\": true, \"PaidDate\": \"2026-11-09\"}).",
          {"order_id": {"type": "integer"}, "changes": {"type": "object"}}, ["order_id", "changes"], t_update_order, write=True),
+    tool("billit_mark_exported",
+         "Set the export status (IsSent) of orders, so they drop out of billit_list_orders(exported=false). "
+         "Use after the user has processed/downloaded/booked documents. Not visible in My Billit. "
+         "exported=false puts them back in the to-process list.",
+         {"order_ids": {"type": "array", "items": {"type": "integer"}},
+          "exported": {"type": "boolean", "description": "Default true"}},
+         ["order_ids"], t_mark_exported, write=True),
     tool("billit_delete_order", "Delete an order (only possible for documents that are not sent/booked).",
          {"order_id": {"type": "integer"}}, ["order_id"], t_delete_order, write=True),
     tool("billit_send_orders",
